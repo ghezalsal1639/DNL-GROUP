@@ -1,7 +1,7 @@
 {
   "rewrites": [
     {
-      "source": "/(.*)",
+      "source": "/((?!.*\\.(?:png|jpg|jpeg|gif|svg|webp|ico|json|js|css|webmanifest|txt)).*)",
       "destination": "/index.html"
     }
   ],
