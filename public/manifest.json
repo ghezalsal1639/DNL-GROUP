@@ -46,29 +46,25 @@
       "name": "الزبائن",
       "short_name": "الزبائن",
       "description": "إدارة حسابات وأكواد الزبائن",
-      "url": "/?view=customers",
-      "icons": [{ "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+      "url": "/?view=customers"
     },
     {
       "name": "المخزن",
       "short_name": "المخزن",
       "description": "متابعة مخزن البضائع والمحتويات",
-      "url": "/?view=warehouse",
-      "icons": [{ "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+      "url": "/?view=warehouse"
     },
     {
       "name": "المسافرين",
       "short_name": "المسافرين",
       "description": "إدارة المسافرين والفيشات",
-      "url": "/?view=passagers",
-      "icons": [{ "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+      "url": "/?view=passagers"
     },
     {
       "name": "المالية",
       "short_name": "المالية",
       "description": "متابعة المشتريات والديون والعملات",
-      "url": "/?view=finance",
-      "icons": [{ "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+      "url": "/?view=finance"
     }
   ],
   "screenshots": [
