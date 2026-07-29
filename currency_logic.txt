@@ -1,0 +1,438 @@
+    }
+    // If it's single unit like 288, convert to per 10
+    return rate * 10;
+  };
+
+  const getCustomerRateInfoAt = (customerCode: string, currency: Currency, timestamp: number): { rate: number, isConfirmed: boolean } | null => {
+    // 1. Find all transfers for this customer and currency
+    const customerTransfers = [...transfers]
+      .filter(t => t.customerCode === customerCode && t.currency === currency)
+      .sort((a, b) => b.createdAt - a.createdAt); // newest first
+
+    if (customerTransfers.length > 0) {
+      // Find the most relevant transfer (closest before or equal to timestamp, or the first one overall)
+      const relevantTransfer = customerTransfers.filter(t => t.createdAt <= timestamp)[0] || customerTransfers[0];
+      if (relevantTransfer) {
+        if (!relevantTransfer.exchangeRate || relevantTransfer.exchangeRate <= 0) {
+          // This transfer is unpriced! Don't use fallback rate
+          return null;
+        }
+        return { rate: relevantTransfer.exchangeRate, isConfirmed: (relevantTransfer.receivedDA || 0) >= (relevantTransfer.requiredDA || 0) };
+      }
+    }
+    
+    // 2. Check treasury transactions of category "حوالة زبون"
+    const relevantTxs = transactions
+      .filter(t => t.customerCode === customerCode && t.currency === currency && t.category === 'حوالة زبون')
+      .sort((a, b) => b.createdAt - a.createdAt);
+
+    if (relevantTxs.length > 0) {
+      const relevantTx = relevantTxs.filter(t => t.createdAt <= timestamp)[0] || relevantTxs[0];
+      if (relevantTx) {
+        if (!relevantTx.exchangeRate || relevantTx.exchangeRate <= 0) {
+          return null;
+        }
+        return { rate: relevantTx.exchangeRate, isConfirmed: true };
+      }
+    }
+
+    // No transfer or transaction found for this customer. It's unpriced!
+    return null;
+  };
+
+  const getCustomerRateInfoForGood = (good: Good): { rate: number, isConfirmed: boolean } | null => {
+    const targetCurrency = good.deductionCurrency || (good.paidAmounts?.[0]?.currency as Currency) || Currency.EUR;
+    return getCustomerRateInfoAt(good.customerCode, targetCurrency, good.createdAt);
+  };
+
+  const currencyProfits = useMemo(() => {
+    const rawEvents: any[] = [];
+
+    // A. Passager Buys (Inflow)
+    (exchanges || []).filter(ex => ex.type === 'buy' || !ex.type).forEach(ex => {
+      const standardRate = normalizeToStandardRaw(ex.exchangeRate, ex.currency);
+      rawEvents.push({
+        id: `passager-buy-${ex.id}`,
+        date: ex.createdAt,
+        type: 'inflow',
+        category: 'passager-buy',
+        currency: ex.currency,
+        amount: ex.amount,
+        rate: standardRate,
+        details: `شراء عملة ${ex.currency} من المسافر ${getPassagerName(ex.passagerId)}`,
+        payload: { passagerId: ex.passagerId }
+      });
+    });
+
+    // B. Treasury Incomes (Inflow)
+    (transactions || []).filter(t => 
+      t.currency !== Currency.DA && 
+      t.type === 'income' && 
+      t.exchangeRate &&
+      (!t.office || t.office === 'turkey')
+    ).forEach(t => {
+      const standardRate = normalizeToStandardRaw(t.exchangeRate || 0, t.currency);
+      rawEvents.push({
+        id: `manual-income-${t.id}`,
+        date: t.createdAt,
+        type: 'inflow',
+        category: 'treasury-income',
+        currency: t.currency,
+        amount: t.amount,
+        rate: standardRate,
+        details: t.note ? `إيداع عملة ${t.currency} - ${t.note}` : `إيداع عملة ${t.currency} في الصندوق`,
+        payload: { note: t.note, customerCode: t.customerCode }
+      });
+    });
+
+    // C. Goods Payments (Outflow)
+    (goods || []).forEach(good => {
+      const rateInfo = getCustomerRateInfoForGood(good);
+      const rawCustomerRate = rateInfo ? rateInfo.rate : null;
+      const isConfirmed = rateInfo ? rateInfo.isConfirmed : false;
+      const billCurrency = (good.deductionCurrency || good.paidAmounts?.[0]?.currency || Currency.EUR) as Currency;
+      const standardCustomerRate = normalizeToStandardRaw(rawCustomerRate, billCurrency);
+      
+      const payments = (good.partialPaidAmounts && good.partialPaidAmounts.length > 0) ? good.partialPaidAmounts : good.paidAmounts;
+      
+      (payments || []).forEach((p, idx) => {
+        if (p.value > 0 && p.currency !== Currency.DA) {
+          const isCross = p.currency !== billCurrency;
+          rawEvents.push({
+            id: isCross ? `good-pay-cross-${good.id}-${idx}` : `good-pay-${good.id}-${idx}`,
+            date: good.createdAt,
+            type: 'outflow',
+            category: isCross ? 'good-pay-cross' : 'good-pay',
+            currency: p.currency,
+            amount: p.value,
+            customerRate: standardCustomerRate,
+            payload: {
+              good,
+              billCurrency,
+              storeRate: p.exchangeRate || 1,
+              idx
+            }
+          });
+        }
+      });
+    });
+
+    // D. Goods Refunds (Inflow as store refund)
+    (goods || []).forEach(good => {
+      const rateInfo = getCustomerRateInfoForGood(good);
+      const rawCustomerRate = rateInfo ? rateInfo.rate : null;
+      const isConfirmed = rateInfo ? rateInfo.isConfirmed : false;
+      const billCurrency = (good.deductionCurrency || good.paidAmounts?.[0]?.currency || Currency.EUR) as Currency;
+      const standardCustomerRate = normalizeToStandardRaw(rawCustomerRate, billCurrency);
+      
+      if (good.returnAmounts) {
+        good.returnAmounts.forEach((r, idx) => {
+          if (r.value > 0 && r.currency !== Currency.DA) {
+            rawEvents.push({
+              id: `good-refund-${good.id}-${idx}`,
+              date: good.createdAt,
+              type: 'good-refund-inflow',
+              category: 'good-refund',
+              currency: r.currency,
+              amount: r.value,
+              customerRate: standardCustomerRate,
+              payload: {
+                good,
+                billCurrency,
+                refundRate: r.exchangeRate || 1,
+                idx
+              }
+            });
+          }
+        });
+      }
+    });
+
+    // E. Passager Sales (Outflow)
+    (exchanges || []).filter(ex => ex.type === 'sell').forEach(ex => {
+      const standardSaleRate = normalizeToStandardRaw(ex.exchangeRate, ex.currency);
+      rawEvents.push({
+        id: `passager-sell-${ex.id}`,
+        date: ex.createdAt,
+        type: 'outflow',
+        category: 'passager-sell',
+        currency: ex.currency,
+        amount: ex.amount,
+        customerRate: standardSaleRate,
+        payload: {
+          ex
+        }
+      });
+    });
+
+    // F. Customer Balance Withdrawals (Outflow)
+    (transactions || []).filter(tx => 
+      tx.customerCode && 
+      tx.type === 'expense' && 
+      tx.currency !== Currency.DA &&
+      !tx.relatedGoodId &&
+      tx.category !== 'خصم رصيد (مشتريات)' &&
+      tx.category !== TreasuryCategory.MerchantPayment &&
+      tx.category !== 'رصيد حوالة'
+    ).forEach(tx => {
+      const rateInfo = tx.exchangeRate ? { rate: tx.exchangeRate, isConfirmed: true } : getCustomerRateInfoAt(tx.customerCode!, tx.currency, tx.createdAt);
+      const rawCustomerRate = rateInfo ? rateInfo.rate : null;
+      const isConfirmed = rateInfo ? rateInfo.isConfirmed : false;
+      const standardCustomerRate = normalizeToStandardRaw(rawCustomerRate, tx.currency);
+      
+      rawEvents.push({
+        id: `customer-deduct-${tx.id}`,
+        date: tx.createdAt,
+        type: 'outflow',
+        category: 'customer-deduct',
+        currency: tx.currency,
+        amount: tx.amount,
+        customerRate: standardCustomerRate,
+        payload: { tx },
+        isConfirmed
+      });
+    });
+
+    // G. Direct Currency Sales (Outflow)
+    (transactions || []).filter(tx => 
+      tx.category === TreasuryCategory.CurrencyExchange && 
+      tx.type === 'expense' && 
+      tx.currency !== Currency.DA
+    ).forEach(tx => {
+      const matchingIncome = transactions.find(t => 
+        t.type === 'income' && 
+        t.category === TreasuryCategory.CurrencyExchange &&
+        Math.abs(t.createdAt - tx.createdAt) < 5000 &&
+        t.id !== tx.id
+      );
+      
+      if (matchingIncome && matchingIncome.currency === Currency.DA) {
+        const saleRateSingle = matchingIncome.amount / tx.amount;
+        const standardSaleRate = tx.currency === Currency.TRY ? saleRateSingle * 100 : saleRateSingle * 10;
+        
+        rawEvents.push({
+          id: `direct-exchange-${tx.id}`,
+          date: tx.createdAt,
+          type: 'outflow',
+          category: 'direct-exchange',
+          currency: tx.currency,
+          amount: tx.amount,
+          customerRate: standardSaleRate,
+          payload: {
+            tx,
+            matchingIncome
+          }
+        });
+      }
+    });
+
+    // H. Turkey Expenses (Outflow)
+    (transactions || []).filter(tx => 
+      tx.category === 'مصروف تركيا' && 
+      tx.currency !== Currency.DA &&
+      tx.type === 'expense'
+    ).forEach(tx => {
+      rawEvents.push({
+        id: `expense-${tx.id}`,
+        date: tx.createdAt,
+        type: 'outflow',
+        category: 'turkey-expense',
+        currency: tx.currency,
+        amount: tx.amount,
+        customerRate: null,
+        payload: { tx },
+        isConfirmed: true
+      });
+    });
+
+    // Sort chronologically (oldest first) to accurately simulate inventory flow
+    rawEvents.sort((a, b) => a.date - b.date);
+
+    const fifoQueues: Record<string, Array<{ id: string, date: number, rate: number, remaining: number }>> = {
+      [Currency.EUR]: [],
+      [Currency.USD]: [],
+      [Currency.TRY]: []
+    };
+
+    const profits: any[] = [];
+
+    rawEvents.forEach(event => {
+      const curr = event.currency;
+      
+      if (event.type === 'inflow') {
+        fifoQueues[curr].push({
+          id: event.id,
+          date: event.date,
+          rate: event.rate,
+          remaining: event.amount
+        });
+        
+        profits.push({
+          id: event.id,
+          date: event.date,
+          type: event.category === 'passager-buy' ? 'شراء من مسافر' : 'إيداع عملة',
+          details: event.details,
+          amount: event.amount,
+          currency: curr,
+          customerRate: event.rate,
+          costRate: event.rate,
+          profit: 0,
+          customerCode: event.payload?.customerCode,
+          passagerName: event.category === 'passager-buy' ? getPassagerName(event.payload?.passagerId) : undefined,
+          storeRate: event.category === 'passager-buy' ? event.rate : undefined
+        });
+        
+      } else if (event.type === 'good-refund-inflow') {
+        const queue = fifoQueues[curr] || [];
+        const totalRemaining = queue.reduce((sum, lot) => sum + lot.remaining, 0);
+        let standardCostRate = 0;
+        
+        if (totalRemaining > 0) {
+          const totalDA = queue.reduce((sum, lot) => sum + (lot.remaining * lot.rate) / 100, 0);
+          standardCostRate = (totalDA / totalRemaining) * 100;
+        } else {
+          standardCostRate = curr === Currency.EUR ? 22000 : curr === Currency.USD ? 21000 : curr === Currency.TRY ? 630 : 100;
+        }
+        
+        fifoQueues[curr].push({
+          id: event.id,
+          date: event.date,
+          rate: standardCostRate,
+          remaining: event.amount
+        });
+        
+        const { good, refundRate } = event.payload;
+        const valInBillCurr = event.amount / refundRate;
+        let profit = 0;
+        let finalCustomerRate: number | null = null;
+        if (event.customerRate !== null && event.customerRate !== undefined) {
+          const customerValueDA = valInBillCurr * (event.customerRate / 100);
+          const ourValueDA = event.amount * (standardCostRate / 100);
+          profit = ourValueDA - customerValueDA;
+          finalCustomerRate = event.customerRate / refundRate;
+        }
+        
+        profits.push({
+          id: event.id,
+          date: event.date,
+          type: 'مسترجع محل',
+          details: `مسترجع بضاعة من ${good.storeName} للزبون (${good.customerCode})`,
+          amount: event.amount,
+          currency: curr,
+          customerRate: finalCustomerRate,
+          costRate: standardCostRate,
+          profit: profit,
+          customerCode: good.customerCode,
+          storeRate: event.customerRate
+        });
+        
+      } else if (event.type === 'outflow') {
+        let remainingToConsume = event.amount;
+        let consumedCostDA = 0;
+        const queue = fifoQueues[curr] || [];
+        
+        while (remainingToConsume > 0 && queue.length > 0) {
+          const lot = queue[0];
+          const toTake = Math.min(remainingToConsume, lot.remaining);
+          consumedCostDA += toTake * (lot.rate / 100);
+          lot.remaining -= toTake;
+          remainingToConsume -= toTake;
+          if (lot.remaining <= 0) {
+            queue.shift();
+          }
+        }
+        
+        if (remainingToConsume > 0) {
+          const fallbackRate = curr === Currency.EUR ? 22000 : curr === Currency.USD ? 21000 : curr === Currency.TRY ? 630 : 100;
+          consumedCostDA += remainingToConsume * (fallbackRate / 100);
+        }
+        
+        const standardCostRate = (consumedCostDA / event.amount) * 100;
+        
+        let profit = 0;
+        let details = '';
+        let typeLabel = '';
+        let displayCustomerRate = event.customerRate;
+        let pCode: string | undefined = undefined;
+        let pPassName: string | undefined = undefined;
+        let pStoreRate: number | undefined = undefined;
+        let isConfirmed = event.isConfirmed !== undefined ? event.isConfirmed : false;
+        
+        if (event.category === 'passager-sell') {
+          const { ex } = event.payload;
+          profit = ex.totalDA - consumedCostDA;
+          details = `بيع عملة ${curr} للشخص ${getPassagerName(ex.passagerId)}`;
+          typeLabel = 'بيع لشخص';
+          pPassName = getPassagerName(ex.passagerId);
+          pStoreRate = event.customerRate;
+        } else if (event.category === 'good-pay') {
+          const { good } = event.payload;
+          if (event.customerRate !== null && event.customerRate !== undefined) {
+            const profitPerUnit = (event.customerRate / 100) - (standardCostRate / 100);
+            profit = event.amount * profitPerUnit;
+          } else {
+            profit = 0;
+          }
+          details = `شراء بضاعة من ${good.storeName} للزبون (${good.customerCode})`;
+          typeLabel = 'مشتريات محل';
+          pCode = good.customerCode;
+          pStoreRate = event.customerRate;
+        } else if (event.category === 'good-pay-cross') {
+          const { good, storeRate, billCurrency } = event.payload;
+          if (event.customerRate !== null && event.customerRate !== undefined) {
+            const valInBillCurr = event.amount / storeRate;
+            const customerValueDA = valInBillCurr * (event.customerRate / 100);
+            profit = customerValueDA - consumedCostDA;
+            displayCustomerRate = event.customerRate / storeRate;
+          } else {
+            profit = 0;
+            displayCustomerRate = null;
+          }
+          details = `شراء بضاعة من ${good.storeName} للزبون (${good.customerCode}) - دفع ${curr} لفاتورة ${billCurrency}`;
+          typeLabel = 'مشتريات محل (عملة مختلفة)';
+          pCode = good.customerCode;
+          pStoreRate = displayCustomerRate;
+        } else if (event.category === 'customer-deduct') {
+          const { tx } = event.payload;
+          if (event.customerRate !== null && event.customerRate !== undefined) {
+            profit = ((event.customerRate / 100) - (standardCostRate / 100)) * event.amount;
+          } else {
+            profit = 0;
+          }
+          details = `صرف عملة ${curr} من رصيد الزبون (${tx.customerCode})${tx.note ? ` - ${tx.note}` : ''}`;
+          typeLabel = 'صرف من رصيد زبون';
+          pCode = tx.customerCode;
+          pStoreRate = event.customerRate;
+        } else if (event.category === 'direct-exchange') {
+          const { matchingIncome } = event.payload;
+          profit = matchingIncome.amount - consumedCostDA;
+          details = `تبديل عملة الصندوق من ${curr} إلى DA`;
+          typeLabel = 'بيع عملة مباشر';
+        } else if (event.category === 'turkey-expense') {
+          const { tx } = event.payload;
+          profit = 0;
+          details = `مصروف تركيا: ${tx.note}`;
+          typeLabel = 'مصروف تركيا';
+        }
+        
+        profits.push({
+          id: event.id,
+          date: event.date,
+          type: typeLabel,
+          details: details,
+          amount: event.amount,
+          currency: curr,
+          customerRate: displayCustomerRate,
+          costRate: standardCostRate,
+          profit: profit,
+          customerCode: pCode,
+          passagerName: pPassName,
+          storeRate: pStoreRate,
+          isConfirmed: isConfirmed
+        });
+      }
+    });
+
+    // Sort back to descending order for display (newest first)
+    return profits.sort((a, b) => b.date - a.date);
+  }, [goods, transfers, exchanges, transactions, passagers]);

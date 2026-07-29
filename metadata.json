@@ -1,0 +1,10 @@
+{
+  "name": "DNL-GROUP",
+  "description": "شركه شحن بضائع من تركيا للجزائر",
+  "requestFramePermissions": [
+    "camera"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
