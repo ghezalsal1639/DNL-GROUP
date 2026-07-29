@@ -276,23 +276,6 @@ export default function HomeMenu({
               <Settings size={22} className="group-hover:rotate-45 transition-transform duration-500" />
             </button>
           )}
-
-          {!isInstalled && (
-            <button
-              onClick={() => {
-                if (isInstallable) {
-                  installApp();
-                } else {
-                  setShowPWAHelp(true);
-                }
-              }}
-              className="px-3.5 py-2.5 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white rounded-full transition-all flex items-center gap-2 shadow-sm hover:shadow-md active:scale-95 cursor-pointer text-xs font-bold shrink-0"
-              title="تثبيت التطبيق على شاشة الهاتف الرئيسية"
-            >
-              <Smartphone size={18} className="animate-bounce shrink-0" />
-              <span className="hidden sm:inline">تثبيت على الهاتف</span>
-            </button>
-          )}
         </div>
 
         <div className="flex-shrink-0 flex items-center justify-center">
