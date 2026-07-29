@@ -1,13 +1,13 @@
 {
   "rewrites": [
     {
-      "source": "/((?!.*\\.(?:png|jpg|jpeg|gif|svg|webp|ico|json|js|css)).*)",
+      "source": "/(.*)",
       "destination": "/index.html"
     }
   ],
   "headers": [
     {
-      "source": "/(.*\\.(png|jpg|jpeg|gif|svg|webp|ico))",
+      "source": "/:path*.(png|jpg|jpeg|gif|svg|webp|ico)",
       "headers": [
         {
           "key": "Cache-Control",
