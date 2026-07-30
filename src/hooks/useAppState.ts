@@ -70,7 +70,53 @@ export function useAppState() {
 
   const view = viewState;
   const viewStackRef = useRef<string[]>([viewState]);
-  const isInternalPop = useRef<boolean>(false);
+
+  const getParentView = useCallback((v: string): string | null => {
+    switch (v) {
+      // Sub-pages of Accounting
+      case 'saisie':
+      case 'shortages-view':
+      case 'profit-view':
+      case 'currency-profit':
+      case 'balance-sheet':
+      case 'activity-logs':
+      case 'data-import':
+        return 'accounting';
+
+      // Sub-pages of Passager / Shipments
+      case 'passager-shipment-form':
+        return 'passager-shipment-view';
+      case 'passager-shipment-view':
+        return 'passager';
+
+      // Sub-pages of Turkey / Warehouse
+      case 'good-form':
+        return 'turkey';
+
+      // Top-level sections (parent is Home)
+      case 'accounting':
+      case 'turkey':
+      case 'warehouse':
+      case 'passager':
+      case 'treasury':
+      case 'algeria-treasury':
+      case 'arrival-confirmation':
+      case 'algeria-warehouse':
+      case 'dispatched':
+      case 'customer-accounts':
+      case 'transfers':
+      case 'passager-exchanges':
+      case 'passager-accounts':
+      case 'expenses':
+      case 'settings':
+      case 'users':
+      case 'manager':
+        return 'home';
+
+      default:
+        return null;
+    }
+  }, []);
 
   const setView = useCallback((newView: any) => {
     setViewState(prev => {
@@ -78,43 +124,61 @@ export function useAppState() {
       if (target === prev) return prev;
 
       const stack = viewStackRef.current;
-      if (!isInternalPop.current) {
-        if (stack.length > 1 && stack[stack.length - 2] === target) {
-          stack.pop();
-        } else {
-          stack.push(target);
-        }
+      const targetParent = getParentView(prev);
 
-        if (typeof window !== 'undefined' && window.history) {
-          window.history.pushState({ view: target, stackIndex: stack.length - 1 }, '', window.location.pathname);
-        }
+      if (stack.length > 1 && stack[stack.length - 2] === target) {
+        stack.pop();
+      } else if (targetParent === target && stack.length === 1) {
+        viewStackRef.current = [target];
+      } else {
+        stack.push(target);
       }
-      isInternalPop.current = false;
+
+      if (typeof window !== 'undefined' && window.history) {
+        window.history.pushState({ view: target }, '', window.location.pathname);
+      }
       return target;
     });
-  }, []);
+  }, [getParentView]);
 
   useEffect(() => {
     if (typeof window !== 'undefined' && window.history) {
-      window.history.replaceState({ view: viewState, stackIndex: 0 }, '', window.location.pathname);
-      window.history.pushState({ view: viewState, stackIndex: 0 }, '', window.location.pathname);
+      window.history.replaceState({ view: viewState }, '', window.location.pathname);
 
-      const handlePopState = () => {
+      const handlePopState = (event: PopStateEvent) => {
         const stack = viewStackRef.current;
-        if (stack.length > 1) {
+        let nextView: string | null = null;
+
+        if (event.state && event.state.view) {
+          nextView = event.state.view;
+          const idx = stack.lastIndexOf(nextView);
+          if (idx !== -1) {
+            viewStackRef.current = stack.slice(0, idx + 1);
+          } else {
+            viewStackRef.current.push(nextView);
+          }
+        } else if (stack.length > 1) {
           stack.pop();
-          const prevView = stack[stack.length - 1];
-          isInternalPop.current = true;
-          setViewState(prevView);
+          nextView = stack[stack.length - 1];
         } else {
-          window.history.pushState({ view: stack[0], stackIndex: 0 }, '', window.location.pathname);
+          const current = stack[0] || viewState;
+          const parent = getParentView(current);
+          if (parent) {
+            nextView = parent;
+            viewStackRef.current = [parent];
+            window.history.replaceState({ view: parent }, '', window.location.pathname);
+          }
+        }
+
+        if (nextView && nextView !== viewState) {
+          setViewState(nextView as any);
         }
       };
 
       window.addEventListener('popstate', handlePopState);
       return () => window.removeEventListener('popstate', handlePopState);
     }
-  }, []);
+  }, [getParentView, viewState]);
 
   useEffect(() => {
     if (view && view !== 'login') {
