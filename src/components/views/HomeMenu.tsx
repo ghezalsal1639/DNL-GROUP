@@ -194,10 +194,10 @@ export default function HomeMenu({
       id: 'transfers_section',
       title: 'قسم الحوالات',
       icon: Repeat,
-      color: 'indigo',
+      color: 'red',
       office: Office.ADMIN,
       modules: [
-        { id: 'transfers', label: 'الحوالات', icon: Repeat, color: 'emerald' },
+        { id: 'transfers', label: 'الحوالات', icon: Repeat, color: 'red' },
         { id: 'passager-exchanges', label: 'حوالات الباساجي', icon: RefreshCw, color: 'emerald' },
       ]
     },
