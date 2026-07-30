@@ -12,24 +12,6 @@ if (typeof window !== 'undefined') {
       });
     });
   }
-
-  // Clear any existing localStorage data completely
-  try {
-    window.localStorage.clear();
-  } catch (e) {
-    console.warn('Could not clear localStorage:', e);
-  }
-
-  // Redirect localStorage to sessionStorage to keep disk completely empty
-  try {
-    Object.defineProperty(window, 'localStorage', {
-      value: window.sessionStorage,
-      writable: true,
-      configurable: true
-    });
-  } catch (e) {
-    console.warn('Could not redirect localStorage to sessionStorage:', e);
-  }
 }
 
 createRoot(document.getElementById('root')!).render(
