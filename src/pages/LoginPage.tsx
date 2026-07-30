@@ -3,7 +3,7 @@ import { motion } from 'motion/react';
 import { LogIn, ArrowRight, Lock, Truck, Package, Globe, Anchor, User as UserIcon, Eye, EyeOff, Shield, RefreshCw } from 'lucide-react';
 import { Office, UserRole } from '../types';
 import CompanyLogo from '../components/CompanyLogo';
-import { fetchSupabaseSystemUsers, syncCollectionBidirectional, saveSupabaseDoc } from '../lib/supabase';
+import { fetchSupabaseSystemUsers, syncCollectionBidirectional, saveSupabaseDoc, recordGlobalActivityLog, getDeviceSummary } from '../lib/supabase';
 
 interface LoginPageProps {
   onLogin: () => void;
@@ -116,6 +116,12 @@ export default function LoginPage({ onLogin, onBack }: LoginPageProps) {
       localStorage.setItem('current_user', JSON.stringify(user));
       localStorage.setItem('active_user_password', String(user.password || '').trim());
       
+      const devName = getDeviceSummary();
+      recordGlobalActivityLog(
+        'تسجيل دخول',
+        `تم تسجيل الدخول إلى التطبيق بنجاح بواسطة الموظف: ${user.name}`
+      );
+
       window.dispatchEvent(new Event('user_session_updated'));
       setLoading(false);
       onLogin();

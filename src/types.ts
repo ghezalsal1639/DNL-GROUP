@@ -144,6 +144,7 @@ export interface PassagerShipment {
   id: string;
   shipmentNumber?: string;
   passagerId: string;
+  passagerName?: string;
   items: PassagerShipmentItem[];
   createdAt: number;
   status?: ShipmentStatus;
@@ -284,6 +285,7 @@ export interface ActivityLog {
   previousData?: string;
   newData?: string;
   operator: string;
+  deviceInfo?: string;
   createdAt: number;
 }
 

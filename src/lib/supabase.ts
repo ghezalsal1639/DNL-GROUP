@@ -347,9 +347,29 @@ export async function deleteSupabaseDoc(colName: string, id: string): Promise<vo
   }
 }
 
-export function recordGlobalActivityLog(action: string, details: string, previousData?: string, newData?: string): void {
+export function getDeviceSummary(): string {
+  if (typeof navigator === 'undefined') return 'هاتف / جهاز غير معروف';
+  const ua = navigator.userAgent || '';
+  if (/android/i.test(ua)) {
+    const modelMatch = ua.match(/;\s*([^;]+)\s+Build\//i);
+    if (modelMatch && modelMatch[1]) {
+      const rawModel = modelMatch[1].replace(/Build\/.*/i, '').trim();
+      if (rawModel) return `Android (${rawModel})`;
+    }
+    return 'هاتف Android';
+  }
+  if (/iphone/i.test(ua)) return 'هاتف iPhone';
+  if (/ipad/i.test(ua)) return 'جهاز iPad';
+  if (/windows/i.test(ua)) return 'كمبيوتر Windows';
+  if (/macintosh|mac os x/i.test(ua)) return 'كمبيوتر Mac';
+  if (/linux/i.test(ua)) return 'جهاز Linux';
+  return 'هاتف / جهاز آخر';
+}
+
+export function recordGlobalActivityLog(action: string, details: string, previousData?: string, newData?: string, customDeviceInfo?: string): void {
   try {
     const operator = localStorage.getItem('active_operator') || 'المدير';
+    const deviceInfo = customDeviceInfo || getDeviceSummary();
     const newLog = {
       id: `LOG-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`,
       action,
@@ -357,6 +377,7 @@ export function recordGlobalActivityLog(action: string, details: string, previou
       previousData,
       newData,
       operator,
+      deviceInfo,
       createdAt: Date.now()
     };
     const raw = localStorage.getItem('activityLogs');

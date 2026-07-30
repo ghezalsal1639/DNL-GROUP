@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { 
   Customer, 
   Good, 
@@ -30,7 +30,7 @@ const DEFAULT_RATES: Record<string, Record<string, number>> = {
 };
 
 export function useAppState() {
-  const [view, setView] = useState<
+  const [viewState, setViewState] = useState<
     | 'login'
     | 'home'
     | 'manager'
@@ -67,6 +67,44 @@ export function useAppState() {
     if (saved && saved !== 'login') return saved as any;
     return 'home';
   });
+
+  const view = viewState;
+
+  const setView = useCallback((newView: any) => {
+    setViewState(prev => {
+      const target = typeof newView === 'function' ? newView(prev) : newView;
+      if (target !== prev && typeof window !== 'undefined' && window.history) {
+        if (window.history.state?.view !== target) {
+          window.history.pushState({ view: target }, '', window.location.pathname);
+        }
+      }
+      return target;
+    });
+  }, []);
+
+  useEffect(() => {
+    if (typeof window !== 'undefined' && window.history) {
+      if (!window.history.state || window.history.state.view !== viewState) {
+        window.history.replaceState({ view: viewState }, '', window.location.pathname);
+      }
+    }
+
+    const handlePopState = (event: PopStateEvent) => {
+      if (event.state && event.state.view) {
+        setViewState(event.state.view);
+      } else {
+        setViewState(prev => {
+          if (prev !== 'home' && prev !== 'login') {
+            return 'home';
+          }
+          return prev;
+        });
+      }
+    };
+
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
 
   useEffect(() => {
     if (view && view !== 'login') {

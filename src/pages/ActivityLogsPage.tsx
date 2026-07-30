@@ -13,12 +13,13 @@ import {
   FileText,
   X,
   Calendar,
-  RotateCcw
+  RotateCcw,
+  Smartphone
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { utils, write } from 'xlsx';
 import { ActivityLog } from '../types';
-import { recordGlobalActivityLog } from '../lib/supabase';
+import { recordGlobalActivityLog, getDeviceSummary } from '../lib/supabase';
 
 interface ActivityLogsPageProps {
   onBack: () => void;
@@ -386,6 +387,7 @@ export default function ActivityLogsPage({ onBack, logs, setLogs }: ActivityLogs
           'التوقيت': timeStr,
           'اليوم': d.toLocaleDateString('ar-DZ', { weekday: 'long' }),
           'الموظف (المسؤول)': log.operator || 'المدير',
+          'جهاز / هاتف الموظف': log.deviceInfo || getDeviceSummary(),
           'نوع الحركة': log.action,
           'الوصف والتفاصيل': log.details,
           'قبل التعديل': diff.beforeSummary,
@@ -578,7 +580,6 @@ export default function ActivityLogsPage({ onBack, logs, setLogs }: ActivityLogs
               </div>
               <div>
                 <h1 className="text-2xl font-black text-neutral-900 tracking-tight">تقرير حركات العمال</h1>
-                <p className="text-xs font-bold text-neutral-400 mt-0.5">تتبع كامل ومفصل لجميع العمليات والحركات التي قام بها الموظفون في التطبيق</p>
               </div>
             </div>
           </div>
@@ -800,6 +801,8 @@ export default function ActivityLogsPage({ onBack, logs, setLogs }: ActivityLogs
                         badgeStyle = 'bg-emerald-50 text-emerald-700 border-emerald-100';
                       } else if (log.action.includes('دفع') || log.action.includes('تسليم')) {
                         badgeStyle = 'bg-sky-50 text-sky-700 border-sky-100';
+                      } else if (log.action.includes('تسجيل دخول') || log.action.includes('دخول')) {
+                        badgeStyle = 'bg-blue-50 text-blue-700 border-blue-100';
                       }
 
                       return (
@@ -824,13 +827,19 @@ export default function ActivityLogsPage({ onBack, logs, setLogs }: ActivityLogs
                             </div>
                           </td>
 
-                          {/* Operator */}
+                          {/* Operator & Phone/Device */}
                           <td className="px-5 py-4 whitespace-nowrap">
-                            <div className="flex items-center gap-2 whitespace-nowrap">
-                              <div className="w-6 h-6 rounded-full bg-neutral-100 flex items-center justify-center text-neutral-600 font-bold text-xs whitespace-nowrap">
+                            <div className="flex items-center gap-2.5 whitespace-nowrap">
+                              <div className="w-7 h-7 rounded-full bg-indigo-50 border border-indigo-100 flex items-center justify-center text-indigo-700 font-black text-xs whitespace-nowrap shrink-0">
                                 {log.operator ? log.operator.slice(0, 2) : 'مد'}
                               </div>
-                              <span className="text-xs font-black text-neutral-800 whitespace-nowrap">{log.operator || 'المدير'}</span>
+                              <div className="flex flex-col">
+                                <span className="text-xs font-black text-neutral-800 whitespace-nowrap">{log.operator || 'المدير'}</span>
+                                <span className="text-[10px] font-bold text-neutral-500 flex items-center gap-1 mt-0.5 whitespace-nowrap">
+                                  <Smartphone size={11} className="shrink-0 text-indigo-500" />
+                                  {log.deviceInfo || getDeviceSummary()}
+                                </span>
+                              </div>
                             </div>
                           </td>
 
