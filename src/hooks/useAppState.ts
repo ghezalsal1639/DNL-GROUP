@@ -69,41 +69,51 @@ export function useAppState() {
   });
 
   const view = viewState;
+  const viewStackRef = useRef<string[]>([viewState]);
+  const isInternalPop = useRef<boolean>(false);
 
   const setView = useCallback((newView: any) => {
     setViewState(prev => {
       const target = typeof newView === 'function' ? newView(prev) : newView;
-      if (target !== prev && typeof window !== 'undefined' && window.history) {
-        if (window.history.state?.view !== target) {
-          window.history.pushState({ view: target }, '', window.location.pathname);
+      if (target === prev) return prev;
+
+      const stack = viewStackRef.current;
+      if (!isInternalPop.current) {
+        if (stack.length > 1 && stack[stack.length - 2] === target) {
+          stack.pop();
+        } else {
+          stack.push(target);
+        }
+
+        if (typeof window !== 'undefined' && window.history) {
+          window.history.pushState({ view: target, stackIndex: stack.length - 1 }, '', window.location.pathname);
         }
       }
+      isInternalPop.current = false;
       return target;
     });
   }, []);
 
   useEffect(() => {
     if (typeof window !== 'undefined' && window.history) {
-      if (!window.history.state || window.history.state.view !== viewState) {
-        window.history.replaceState({ view: viewState }, '', window.location.pathname);
-      }
+      window.history.replaceState({ view: viewState, stackIndex: 0 }, '', window.location.pathname);
+      window.history.pushState({ view: viewState, stackIndex: 0 }, '', window.location.pathname);
+
+      const handlePopState = () => {
+        const stack = viewStackRef.current;
+        if (stack.length > 1) {
+          stack.pop();
+          const prevView = stack[stack.length - 1];
+          isInternalPop.current = true;
+          setViewState(prevView);
+        } else {
+          window.history.pushState({ view: stack[0], stackIndex: 0 }, '', window.location.pathname);
+        }
+      };
+
+      window.addEventListener('popstate', handlePopState);
+      return () => window.removeEventListener('popstate', handlePopState);
     }
-
-    const handlePopState = (event: PopStateEvent) => {
-      if (event.state && event.state.view) {
-        setViewState(event.state.view);
-      } else {
-        setViewState(prev => {
-          if (prev !== 'home' && prev !== 'login') {
-            return 'home';
-          }
-          return prev;
-        });
-      }
-    };
-
-    window.addEventListener('popstate', handlePopState);
-    return () => window.removeEventListener('popstate', handlePopState);
   }, []);
 
   useEffect(() => {
