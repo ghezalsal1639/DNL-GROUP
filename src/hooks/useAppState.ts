@@ -954,11 +954,11 @@ export function useAppState() {
     const passager = passagers.find(p => p.id === data.passagerId);
     const passengerName = passager?.fullName || data.passagerId;
     if (editingShipment) {
-      const updated = { ...editingShipment, ...data, updatedAt: Date.now() };
+      const updated = { ...editingShipment, ...data, passagerName: passengerName, updatedAt: Date.now() };
       addActivityLog(
         'تعديل فيشة شحن', 
         `تم تعديل فيشة شحن رقم ${editingShipment.shipmentNumber} للمسافر ${passengerName}`,
-        JSON.stringify(editingShipment),
+        JSON.stringify({ ...editingShipment, passagerName: passengerName }),
         JSON.stringify(updated)
       );
       setPassagerShipments(prev => prev.map(s => s.id === editingShipment.id ? updated : s));
@@ -968,7 +968,7 @@ export function useAppState() {
       const globalCount = normalShipments.length + 1;
       const passengerCount = normalShipments.filter(s => s.passagerId === data.passagerId).length + 1;
       const shipmentNumber = `${globalCount.toString().padStart(2, '0')}/${passengerCount.toString().padStart(2, '0')}`;
-      const newShipment: PassagerShipment = { ...data, id: `ship_${Date.now()}`, shipmentNumber, createdAt: Date.now() };
+      const newShipment: PassagerShipment = { ...data, passagerName: passengerName, id: `ship_${Date.now()}`, shipmentNumber, createdAt: Date.now() };
       
       addActivityLog('إنشاء فيشة شحن', `تم إنشاء فيشة شحن جديدة للمسافر ${passengerName} بعدد طرود: ${data.items.reduce((sum, i) => sum + i.quantity, 0)}`, undefined, JSON.stringify(newShipment));
       setPassagerShipments(prev => [newShipment, ...prev]);

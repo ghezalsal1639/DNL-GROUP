@@ -85,8 +85,49 @@ const FIELD_LABELS: Record<string, string> = {
   customerTotalAmount: 'إجمالي تعويض الزبون',
 };
 
+function resolvePassagerName(passagerId?: string, passagerName?: string): string {
+  if (passagerName && typeof passagerName === 'string' && passagerName.trim()) return passagerName;
+  if (!passagerId) return '-';
+  try {
+    const raw = localStorage.getItem('passagers');
+    if (raw) {
+      const list = JSON.parse(raw);
+      if (Array.isArray(list)) {
+        const found = list.find((p: any) => p.id === passagerId || p.fullName === passagerId);
+        if (found && found.fullName) return found.fullName;
+      }
+    }
+  } catch (e) {
+    // ignore
+  }
+  return passagerId;
+}
+
+function formatShipmentItemsList(items: any[]): string {
+  if (!Array.isArray(items) || items.length === 0) return 'لا توجد محتويات';
+  const parts = items.map((item: any) => {
+    if (typeof item === 'object' && item !== null) {
+      const qty = item.quantity ?? item.receivedQuantity ?? 1;
+      const name = item.contentName || item.name || item.packageType || 'بضاعة';
+      return `${qty} ${name}`;
+    }
+    return String(item);
+  }).filter(Boolean);
+  return parts.length > 0 ? parts.join(' ، ') : 'لا توجد محتويات';
+}
+
 function formatVal(val: any, key?: string, obj?: any): string {
   if (val === null || val === undefined || val === '') return '-';
+  if (key === 'passagerId' || key === 'passagerName') {
+    return resolvePassagerName(val, obj?.passagerName);
+  }
+  if ((key === 'items' || key === 'contents') && Array.isArray(val)) {
+    if (val.length === 0) return 'فارغ / لا توجد';
+    const isStructured = val.some((i: any) => typeof i === 'object' && i !== null && (i.contentName || i.name || i.quantity || i.packageType));
+    if (isStructured) {
+      return formatShipmentItemsList(val);
+    }
+  }
   if (typeof val === 'boolean') return val ? 'نعم' : 'لا';
   if (val === 'MANAGER') return 'مدير (صلاحيات كاملة)';
   if (val === 'WORKER') return 'موظف (صلاحيات مخصصة)';
@@ -154,7 +195,7 @@ export function parseLogDiff(log: ActivityLog) {
     if (p && n) {
       // Edit operation
       const allKeys = Array.from(new Set([...Object.keys(p), ...Object.keys(n)])).filter(
-        k => k !== 'updatedAt' && k !== 'createdAt' && k !== 'id' && k !== 'isEmpty'
+        k => k !== 'updatedAt' && k !== 'createdAt' && k !== 'id' && k !== 'isEmpty' && k !== 'passagerName'
       );
       const changedKeys = allKeys.filter(
         k => JSON.stringify(p[k]) !== JSON.stringify(n[k])
@@ -176,7 +217,7 @@ export function parseLogDiff(log: ActivityLog) {
       }
     } else if (p && !n) {
       // Delete operation
-      const keys = Object.keys(p).filter(k => k !== 'updatedAt' && k !== 'createdAt' && k !== 'id' && k !== 'isEmpty');
+      const keys = Object.keys(p).filter(k => k !== 'updatedAt' && k !== 'createdAt' && k !== 'id' && k !== 'isEmpty' && k !== 'passagerName');
       beforeFields = keys.map(k => ({
         label: FIELD_LABELS[k] || k,
         value: formatVal(p[k], k, p)
@@ -185,7 +226,24 @@ export function parseLogDiff(log: ActivityLog) {
       afterSummary = 'تم الحذف';
     } else if (!p && n) {
       // Create operation
-      const keys = Object.keys(n).filter(k => k !== 'updatedAt' && k !== 'createdAt' && k !== 'id' && k !== 'isEmpty');
+      const isShipment = n.shipmentNumber !== undefined || n.passagerId !== undefined || (Array.isArray(n.items) && n.items.length > 0) || log.action.includes('فيشة') || log.action.includes('شحنة');
+      
+      if (isShipment) {
+        const passName = resolvePassagerName(n.passagerId, n.passagerName);
+        const shipNum = n.shipmentNumber ? `#${n.shipmentNumber}` : (n.id ? `#${n.id.slice(0, 5)}` : '-');
+        const itemsDetail = formatShipmentItemsList(n.items);
+
+        afterFields = [
+          { label: 'اسم المسافر', value: passName },
+          { label: 'رقم الفيشة', value: shipNum },
+          { label: 'ما أخذه بالتفصيل', value: itemsDetail }
+        ];
+        beforeSummary = 'جديد (لا يوجد)';
+        afterSummary = `اسم المسافر: ${passName} | رقم الفيشة: ${shipNum} | ما أخذه بالتفصيل: ${itemsDetail}`;
+        return { beforeFields, afterFields, beforeSummary, afterSummary };
+      }
+
+      const keys = Object.keys(n).filter(k => k !== 'updatedAt' && k !== 'createdAt' && k !== 'id' && k !== 'isEmpty' && k !== 'passagerName');
       afterFields = keys.map(k => ({
         label: FIELD_LABELS[k] || k,
         value: formatVal(n[k], k, n)
