@@ -335,12 +335,21 @@ export async function saveSupabaseDoc(colName: string, item: any): Promise<void>
 
 export async function deleteSupabaseDoc(colName: string, id: string): Promise<void> {
   if (!id) return;
+  recordLocalTombstone(colName, id);
   try {
     const supabase = getSupabaseClient();
+    if (!supabase) return;
     const { error } = await supabase
       .from('dnl_sync_data')
-      .delete()
-      .match({ collection: colName, id: id });
+      .upsert(
+        {
+          collection: colName,
+          id: id,
+          data: { id, isDeleted: true, updatedAt: Date.now() },
+          updated_at: Date.now()
+        },
+        { onConflict: 'collection,id' }
+      );
     if (error) throw error;
   } catch (err: any) {
     console.warn('Direct delete notice:', err?.message || err);

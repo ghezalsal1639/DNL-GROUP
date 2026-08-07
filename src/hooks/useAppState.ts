@@ -21,7 +21,19 @@ import {
   UserRole
 } from '../types';
 import { calculateDispatchProfit } from '../financialUtils';
-import { syncAllDataBidirectional, setupRealtimeListeners, saveSupabaseDoc, deleteSupabaseDoc, getSupabaseClient, getLocalTombstones, isItemTombstoned, deduplicateSystemUsers, recordGlobalActivityLog } from '../lib/supabase';
+import { syncAllDataBidirectional, setupRealtimeListeners, saveSupabaseDoc, deleteSupabaseDoc, getSupabaseClient, getLocalTombstones, recordLocalTombstone, isItemTombstoned, deduplicateSystemUsers, recordGlobalActivityLog } from '../lib/supabase';
+
+const WIPED_COLLECTIONS = [
+  'goods',
+  'passagerShipments',
+  'treasuryTransactions',
+  'dispatches',
+  'transfers',
+  'passagerExchanges',
+  'saisieRows',
+  'activityLogs',
+  'expenses'
+];
 
 const DEFAULT_RATES: Record<string, Record<string, number>> = {
   [Currency.USD]: { [Currency.EUR]: 0.93, [Currency.TRY]: 32.0 },
@@ -198,6 +210,7 @@ export function useAppState() {
   };
 
   const deleteFromLocalAndCloud = async (key: string, id: string) => {
+    recordLocalTombstone(key, id);
     await deleteSupabaseDoc(key, id);
   };
 
@@ -405,12 +418,12 @@ export function useAppState() {
     const target = treasuryTransactions.find(t => t.id === id);
     if (target) {
       setTreasuryTransactions(prev => prev.filter(t => t.id !== id && t.relatedGoodId !== id));
-      deleteSupabaseDoc('treasuryTransactions', id);
-      if (target.relatedGoodId) deleteSupabaseDoc('treasuryTransactions', target.relatedGoodId);
+      deleteFromLocalAndCloud('treasuryTransactions', id);
+      if (target.relatedGoodId) deleteFromLocalAndCloud('treasuryTransactions', target.relatedGoodId);
       addActivityLog('حذف مصروف', `حذف مصروف بقيمة ${target.amount} ${target.currency} من مكتب ${target.office === 'turkey' ? 'تركيا' : 'الجزائر'} - ${target.note}`, JSON.stringify(target), undefined);
     } else {
       setTreasuryTransactions(prev => prev.filter(t => t.id !== id && t.relatedGoodId !== id));
-      deleteSupabaseDoc('treasuryTransactions', id);
+      deleteFromLocalAndCloud('treasuryTransactions', id);
     }
   };
 
@@ -454,7 +467,19 @@ export function useAppState() {
       if (res.success && res.data && !isResettingRef.current) {
         const cloudData = res.data;
         
-        // Helper to merge local and cloud while honoring local tombstones and deduplicating
+        // Read global wipe timestamp from cloud or local
+        const lastWipeRow = cloudData.system_config?.find((r: any) => r.id === 'last_data_wipe_timestamp');
+        let lastWipeTime = parseInt(localStorage.getItem('last_data_wipe_timestamp') || '0', 10);
+
+        if (lastWipeRow && lastWipeRow.data?.value) {
+          const cloudWipeTime = parseInt(lastWipeRow.data.value, 10);
+          if (cloudWipeTime > lastWipeTime) {
+            lastWipeTime = cloudWipeTime;
+            localStorage.setItem('last_data_wipe_timestamp', cloudWipeTime.toString());
+          }
+        }
+
+        // Helper to merge local and cloud while honoring soft-delete tombstones and wipe timestamps
         const mergeData = (colName: string, cloudItems: any[], localItems: any[], setter: (val: any[]) => void) => {
           if (isResettingRef.current) return;
           if (colName === 'system_users') {
@@ -465,16 +490,44 @@ export function useAppState() {
             return;
           }
 
+          const isWipedCol = WIPED_COLLECTIONS.includes(colName);
           const tombstones = getLocalTombstones(colName);
-          let currentLocalItems = localItems;
 
-          const validCloudItems = (cloudItems || []).filter(item => item && !item.isDeleted && !isItemTombstoned(item, tombstones));
-          const validLocalItems = (currentLocalItems || []).filter(item => item && !item.isDeleted && !isItemTombstoned(item, tombstones) && item.isEmpty !== true);
+          // Identify soft-deleted IDs from cloud
+          const deletedCloudIds = new Set(
+            (cloudItems || [])
+              .filter((item: any) => item && item.isDeleted === true)
+              .map((item: any) => String(item.id || item.code || item.uuid || ''))
+          );
 
-          const cloudIds = new Set(validCloudItems.map(item => String(item.id || item.code || item.uuid || '')));
-          const localOnly = validLocalItems.filter(item => {
-            const id = String(item.id || item.code || item.uuid || '');
-            return id && !cloudIds.has(id);
+          // Filter valid cloud items (not deleted, not tombstoned, not prior to last wipe)
+          const validCloudItems = (cloudItems || []).filter((item: any) => {
+            if (!item || item.isDeleted === true) return false;
+            if (isItemTombstoned(item, tombstones)) return false;
+            if (isWipedCol && lastWipeTime > 0) {
+              const itemTime = item.updatedAt || item.createdAt || 0;
+              if (itemTime <= lastWipeTime) return false;
+            }
+            return true;
+          });
+
+          // Filter valid local items (not deleted, not tombstoned, not marked deleted in cloud, not prior to last wipe)
+          const validLocalItems = (localItems || []).filter((item: any) => {
+            if (!item || item.isDeleted === true || item.isEmpty === true) return false;
+            const idStr = String(item.id || item.code || item.uuid || '');
+            if (!idStr || deletedCloudIds.has(idStr)) return false;
+            if (isItemTombstoned(item, tombstones)) return false;
+            if (isWipedCol && lastWipeTime > 0) {
+              const itemTime = item.updatedAt || item.createdAt || 0;
+              if (itemTime <= lastWipeTime) return false;
+            }
+            return true;
+          });
+
+          const cloudIds = new Set(validCloudItems.map((item: any) => String(item.id || item.code || item.uuid || '')));
+          const localOnly = validLocalItems.filter((item: any) => {
+            const idStr = String(item.id || item.code || item.uuid || '');
+            return idStr && !cloudIds.has(idStr);
           });
 
           if (localOnly.length > 0 && !isResettingRef.current) {
@@ -566,29 +619,45 @@ export function useAppState() {
       // 1. Initial pull from cloud
       await triggerCloudSync(true);
       
+      const filterRealtimeItems = (colName: string, rawItems: any[]) => {
+        const lastWipeTime = parseInt(localStorage.getItem('last_data_wipe_timestamp') || '0', 10);
+        const isWipedCol = WIPED_COLLECTIONS.includes(colName);
+        const tombstones = getLocalTombstones(colName);
+
+        return (rawItems || []).filter((item: any) => {
+          if (!item || item.isDeleted === true) return false;
+          if (isItemTombstoned(item, tombstones)) return false;
+          if (isWipedCol && lastWipeTime > 0) {
+            const itemTime = item.updatedAt || item.createdAt || 0;
+            if (itemTime <= lastWipeTime) return false;
+          }
+          return true;
+        });
+      };
+
       // 2. Setup real-time listener
       const cleanup = setupRealtimeListeners((colName, items) => {
         if (isResettingRef.current) return;
         if (colName === 'customers') {
-          setCustomers(normalizeCustomers(items));
+          setCustomers(normalizeCustomers(filterRealtimeItems('customers', items)));
         } else if (colName === 'goods') {
-          setGoods(items);
+          setGoods(filterRealtimeItems('goods', items));
         } else if (colName === 'passagers') {
-          setPassagers(items);
+          setPassagers(filterRealtimeItems('passagers', items));
         } else if (colName === 'passagerShipments') {
-          setPassagerShipments(items);
+          setPassagerShipments(filterRealtimeItems('passagerShipments', items));
         } else if (colName === 'treasuryTransactions') {
-          setTreasuryTransactions(items);
+          setTreasuryTransactions(filterRealtimeItems('treasuryTransactions', items));
         } else if (colName === 'dispatches') {
-          setDispatches(items);
+          setDispatches(filterRealtimeItems('dispatches', items));
         } else if (colName === 'transfers') {
-          setTransfers(items);
+          setTransfers(filterRealtimeItems('transfers', items));
         } else if (colName === 'passagerExchanges') {
-          setPassagerExchanges(items);
+          setPassagerExchanges(filterRealtimeItems('passagerExchanges', items));
         } else if (colName === 'saisieRows') {
-          setSaisieRows(items);
+          setSaisieRows(filterRealtimeItems('saisieRows', items));
         } else if (colName === 'activityLogs') {
-          setActivityLogs(items);
+          setActivityLogs(filterRealtimeItems('activityLogs', items));
         } else if (colName === 'system_users') {
           const { cleanUsers, duplicateIdsToDelete } = deduplicateSystemUsers(items);
           if (duplicateIdsToDelete.length > 0) {
@@ -599,10 +668,30 @@ export function useAppState() {
         } else if (colName === 'system_config') {
           // items here is an array of { id, data }
           items.forEach((row: any) => {
-            if (row.id === 'nextId' && row.data?.value) {
-              setNextId(parseInt(row.data.value, 10));
+            const rowId = row.id || row.data?.id;
+            const rowValue = row.data?.value || row.value;
+
+            if (rowId === 'last_data_wipe_timestamp' && rowValue) {
+              const currentWipe = parseInt(localStorage.getItem('last_data_wipe_timestamp') || '0', 10);
+              const newWipe = parseInt(rowValue, 10);
+              if (newWipe > currentWipe) {
+                localStorage.setItem('last_data_wipe_timestamp', rowValue);
+                WIPED_COLLECTIONS.forEach(col => localStorage.removeItem(col));
+                setGoods([]);
+                setPassagerShipments([]);
+                setTreasuryTransactions([]);
+                setDispatches([]);
+                setTransfers([]);
+                setPassagerExchanges([]);
+                setSaisieRows([]);
+                setActivityLogs([]);
+              }
             }
-            if (row.id === 'company_logo') {
+
+            if (rowId === 'nextId' && rowValue) {
+              setNextId(parseInt(rowValue, 10));
+            }
+            if (rowId === 'company_logo') {
               const cloudLogoValue = row.data?.value;
               const cloudLogoUpdatedAt = row.data?.updatedAt || 0;
               const localLogoUpdatedAt = parseInt(localStorage.getItem('company_logo_updatedAt') || '0', 10);
@@ -791,6 +880,8 @@ export function useAppState() {
   // Handlers
   const resetAllDataState = async () => {
     isResettingRef.current = true;
+    const now = Date.now();
+    const nowStr = now.toString();
 
     // 1. Immediately reset operational React state in memory to empty (preserving customers & passagers)
     setGoods([]);
@@ -814,7 +905,19 @@ export function useAppState() {
       'expenses'
     ];
 
-    // 2. Clear transactional collections from Supabase
+    // 2. Set wipe timestamp locally and in cloud
+    localStorage.setItem('last_data_wipe_timestamp', nowStr);
+    try {
+      await saveSupabaseDoc('system_config', {
+        id: 'last_data_wipe_timestamp',
+        value: nowStr,
+        updatedAt: now
+      });
+    } catch (e) {
+      console.warn('Error saving last_data_wipe_timestamp:', e);
+    }
+
+    // 3. Clear transactional collections from Supabase
     try {
       const supabase = getSupabaseClient();
       if (supabase) {
@@ -841,7 +944,7 @@ export function useAppState() {
               collection: 'system_users',
               id: usr.id,
               data: usr,
-              updated_at: Date.now()
+              updated_at: now
             }, { onConflict: 'collection,id' });
           } catch (e) {}
         }
@@ -850,7 +953,7 @@ export function useAppState() {
       console.warn('Supabase error during reset:', sbErr);
     }
 
-    // 3. Clear localStorage for wiped collections
+    // 4. Clear localStorage for wiped collections
     collectionsToWipe.forEach(col => {
       localStorage.removeItem(col);
     });
