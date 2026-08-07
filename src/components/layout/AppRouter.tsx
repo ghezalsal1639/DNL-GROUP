@@ -378,7 +378,7 @@ export default function AppRouter({ appState }: AppRouterProps) {
                   appState.handleImportPassagers(data);
                 }} />;
                 case 'activity-logs': return <ActivityLogsPage onBack={() => setView('accounting')} logs={activityLogs} setLogs={setActivityLogs} />;
-                case 'settings': return <SettingsPage onBack={() => setView('home')} />;
+                case 'settings': return <SettingsPage onBack={() => setView('home')} onResetAppEntirely={appState.resetAllDataState} />;
                 default: return <HomeMenu onViewChange={setView} onResetSystem={handleResetSystem} transfers={transfers} customers={customers} />;
               }
             })()}

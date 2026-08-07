@@ -47,9 +47,10 @@ import {
 
 interface SettingsPageProps {
   onBack: () => void;
+  onResetAppEntirely?: () => Promise<void>;
 }
 
-export default function SettingsPage({ onBack }: SettingsPageProps) {
+export default function SettingsPage({ onBack, onResetAppEntirely }: SettingsPageProps) {
   const rawRole = localStorage.getItem('active_role') || 'MANAGER';
   const activeRoleNorm = rawRole.toUpperCase();
   const isManager = activeRoleNorm !== 'WORKER';
@@ -748,21 +749,37 @@ export default function SettingsPage({ onBack }: SettingsPageProps) {
     setSupabaseSyncStatus('جاري تصفير قاعدة البيانات ومسح السجلات...');
 
     try {
-      // 1. Clear Supabase (wrapped in try-catch to keep local reset working even if Supabase is offline/unconfigured/has RLS error)
-      try {
+      if (onResetAppEntirely) {
+        await onResetAppEntirely();
+      } else {
+        // Fallback clean reset if prop is not provided
         const supabase = getSupabaseClient();
-        if (supabase) {
-          // Delete all collections except system_users
-          const { error: err1 } = await supabase
-            .from('dnl_sync_data')
-            .delete()
-            .neq('collection', 'system_users');
+        const collectionsToWipe = [
+          'customers',
+          'goods',
+          'passagers',
+          'passagerShipments',
+          'treasuryTransactions',
+          'dispatches',
+          'transfers',
+          'passagerExchanges',
+          'saisieRows',
+          'activityLogs',
+          'expenses'
+        ];
 
-          if (err1) {
-            console.warn('Error deleting non-user tables from Supabase:', err1);
+        if (supabase) {
+          for (const col of collectionsToWipe) {
+            try {
+              await supabase
+                .from('dnl_sync_data')
+                .delete()
+                .eq('collection', col);
+            } catch (e) {
+              console.warn(`Error deleting ${col} from Supabase:`, e);
+            }
           }
 
-          // Also update nextId to '1' in system_config
           try {
             await supabase.from('dnl_sync_data').upsert({
               collection: 'system_config',
@@ -771,97 +788,29 @@ export default function SettingsPage({ onBack }: SettingsPageProps) {
               updated_at: Date.now()
             }, { onConflict: 'collection,id' });
           } catch (e) {}
+        }
 
-          // Keep all active system_users in Supabase under system_users
-          let systemUsersRaw: any[] = [];
-          try {
-            systemUsersRaw = JSON.parse(localStorage.getItem('system_users') || '[]');
-          } catch {}
-          let usersToKeep = systemUsersRaw.filter((u: any) => u && !u.isDeleted);
-          
-          if (supabase) {
-            // Upsert all active users back to Supabase
-            for (const usr of usersToKeep) {
-              try {
-                await supabase.from('dnl_sync_data').upsert({
-                  collection: 'system_users',
-                  id: usr.id,
-                  data: usr,
-                  updated_at: Date.now()
-                }, { onConflict: 'collection,id' });
-              } catch (e) {}
-            }
+        collectionsToWipe.forEach(col => {
+          localStorage.removeItem(col);
+        });
+
+        const keys = Object.keys(localStorage);
+        keys.forEach(key => {
+          if (key.startsWith('tombstone_') && !key.includes('system_users')) {
+            localStorage.removeItem(key);
           }
-        }
-      } catch (sbErr) {
-        console.warn('Supabase not configured or failed during reset:', sbErr);
+        });
+
+        localStorage.setItem('nextId', '1');
+        recordGlobalActivityLog('تفريغ قاعدة البيانات', 'تم تفريغ وحذف جميع بيانات وتاريخ التطبيق من قبل المدير');
       }
-
-      // 2. Clear localStorage (data collections only, keeping system_users)
-      const collectionsToWipe = [
-        'customers',
-        'goods',
-        'passagers',
-        'passagerShipments',
-        'treasuryTransactions',
-        'dispatches',
-        'transfers',
-        'passagerExchanges',
-        'saisieRows',
-        'activityLogs'
-      ];
-      collectionsToWipe.forEach(col => {
-        localStorage.removeItem(col);
-      });
-
-      // Clear tombstones except system_users
-      const keys = Object.keys(localStorage);
-      keys.forEach(key => {
-        if (key.startsWith('tombstone_') && !key.includes('system_users')) {
-          localStorage.removeItem(key);
-        }
-      });
-
-      // 3. Keep all active users in system_users local storage
-      let systemUsersLocal: any[] = [];
-      try {
-        systemUsersLocal = JSON.parse(localStorage.getItem('system_users') || '[]');
-      } catch {}
-
-      let activeUsersLocal = systemUsersLocal.filter((u: any) => u && !u.isDeleted);
-      
-      localStorage.setItem('system_users', JSON.stringify(activeUsersLocal));
-
-      const currentUserRaw = localStorage.getItem('current_user');
-      let currentUserObj: any = null;
-      if (currentUserRaw) {
-        try { currentUserObj = JSON.parse(currentUserRaw); } catch {}
-      }
-      const activeUserToKeep = currentUserObj && activeUsersLocal.some((m: any) => m.id === currentUserObj.id) 
-        ? currentUserObj 
-        : (activeUsersLocal[0] || currentUser);
-
-      if (activeUserToKeep) {
-        localStorage.setItem('active_operator', activeUserToKeep.name || 'المدير');
-        localStorage.setItem('active_office', activeUserToKeep.office || Office.ADMIN);
-        localStorage.setItem('active_role', activeUserToKeep.role || UserRole.MANAGER);
-        localStorage.setItem('active_permissions', JSON.stringify(activeUserToKeep.permissions || []));
-        localStorage.setItem('current_user', JSON.stringify(activeUserToKeep));
-        if (activeUserToKeep.password) {
-          localStorage.setItem('active_user_password', activeUserToKeep.password);
-        }
-      }
-
-      // Reset nextId locally
-      localStorage.setItem('nextId', '1');
-      recordGlobalActivityLog('تفريغ قاعدة البيانات', 'تم تفريغ وحذف جميع بيانات وتاريخ التطبيق من قبل المدير');
 
       setSupabaseSyncType('success');
       setSupabaseSyncStatus('تم تصفير التطبيق بنجاح ومسح كافة البيانات! سيتم إعادة تحميل الصفحة الآن لتبدأ بسجل نظيف.');
       
       setTimeout(() => {
         window.location.reload();
-      }, 2500);
+      }, 1500);
 
     } catch (err: any) {
       setSupabaseSyncType('error');

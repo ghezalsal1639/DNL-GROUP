@@ -436,6 +436,8 @@ export function useAppState() {
   const [showShipmentSuccess, setShowShipmentSuccess] = useState(false);
   const [selectedPassagerId, setSelectedPassagerId] = useState<string | null>(null);
 
+  const isSyncingRef = useRef(false);
+  const isResettingRef = useRef(false);
   const [isSyncing, setIsSyncing] = useState(false);
   const [initialSyncDone, setInitialSyncDone] = useState(false);
   const [lastSyncedTime, setLastSyncedTime] = useState<number | null>(null);
@@ -443,16 +445,18 @@ export function useAppState() {
   const [realtimeStatus, setRealtimeStatus] = useState<'IDLE' | 'SUBSCRIBED' | 'CHANNEL_ERROR' | 'CLOSED' | 'TIMED_OUT'>('IDLE');
 
   const triggerCloudSync = async (silent = true) => {
-    if (isSyncing) return;
+    if (isSyncing || isResettingRef.current) return;
     setIsSyncing(true);
+    isSyncingRef.current = true;
     if (!silent) setSyncError(null);
     try {
       const res = await syncAllDataBidirectional();
-      if (res.success && res.data) {
+      if (res.success && res.data && !isResettingRef.current) {
         const cloudData = res.data;
         
         // Helper to merge local and cloud while honoring local tombstones and deduplicating
         const mergeData = (colName: string, cloudItems: any[], localItems: any[], setter: (val: any[]) => void) => {
+          if (isResettingRef.current) return;
           if (colName === 'system_users') {
             const activeCloudUsers = (cloudItems || []).filter((u: any) => u && u.id && u.isDeleted !== true);
             const { cleanUsers } = deduplicateSystemUsers(activeCloudUsers);
@@ -473,7 +477,7 @@ export function useAppState() {
             return id && !cloudIds.has(id);
           });
 
-          if (localOnly.length > 0) {
+          if (localOnly.length > 0 && !isResettingRef.current) {
             // Upload local-only items to cloud
             localOnly.forEach(item => saveSupabaseDoc(colName, item));
           }
@@ -544,7 +548,7 @@ export function useAppState() {
 
   // Sync nextId to cloud
   useEffect(() => {
-    if (nextId > 1) {
+    if (nextId > 1 && !isResettingRef.current) {
       const saveId = async () => {
         try {
           await saveSupabaseDoc('system_config', { id: 'nextId', value: nextId.toString() });
@@ -564,6 +568,7 @@ export function useAppState() {
       
       // 2. Setup real-time listener
       const cleanup = setupRealtimeListeners((colName, items) => {
+        if (isResettingRef.current) return;
         if (colName === 'customers') {
           setCustomers(normalizeCustomers(items));
         } else if (colName === 'goods') {
@@ -637,7 +642,7 @@ export function useAppState() {
     // Sync every 12 seconds when subscribed to realtime as backup, or every 5 seconds if fallback needed
     const pollInterval = realtimeStatus === 'SUBSCRIBED' ? 12000 : 5000;
     const interval = setInterval(() => {
-      if (!isSyncing) {
+      if (!isSyncing && !isResettingRef.current) {
         triggerCloudSync(true); // silent background sync
       }
     }, pollInterval);
@@ -784,6 +789,101 @@ export function useAppState() {
   }, [computedTurkeyTransactions]);
 
   // Handlers
+  const resetAllDataState = async () => {
+    isResettingRef.current = true;
+
+    // 1. Immediately reset React state in memory to empty
+    setCustomers([]);
+    setNextId(1);
+    setGoods([]);
+    setPassagers([]);
+    setPassagerShipments([]);
+    setTreasuryTransactions([]);
+    setDispatches([]);
+    setTransfers([]);
+    setPassagerExchanges([]);
+    setSaisieRows([]);
+    setActivityLogs([]);
+
+    const collectionsToWipe = [
+      'customers',
+      'goods',
+      'passagers',
+      'passagerShipments',
+      'treasuryTransactions',
+      'dispatches',
+      'transfers',
+      'passagerExchanges',
+      'saisieRows',
+      'activityLogs',
+      'expenses'
+    ];
+
+    // 2. Clear collections from Supabase
+    try {
+      const supabase = getSupabaseClient();
+      if (supabase) {
+        for (const col of collectionsToWipe) {
+          try {
+            await supabase
+              .from('dnl_sync_data')
+              .delete()
+              .eq('collection', col);
+          } catch (e) {
+            console.warn(`Error deleting ${col} from Supabase:`, e);
+          }
+        }
+
+        // Reset system_config nextId
+        try {
+          await supabase.from('dnl_sync_data').upsert({
+            collection: 'system_config',
+            id: 'nextId',
+            data: { value: '1' },
+            updated_at: Date.now()
+          }, { onConflict: 'collection,id' });
+        } catch (e) {}
+
+        // Re-upsert active users to preserve system_users in Supabase
+        let systemUsersLocal: any[] = [];
+        try {
+          systemUsersLocal = JSON.parse(localStorage.getItem('system_users') || '[]');
+        } catch {}
+        const activeUsersLocal = systemUsersLocal.filter((u: any) => u && !u.isDeleted);
+        for (const usr of activeUsersLocal) {
+          try {
+            await supabase.from('dnl_sync_data').upsert({
+              collection: 'system_users',
+              id: usr.id,
+              data: usr,
+              updated_at: Date.now()
+            }, { onConflict: 'collection,id' });
+          } catch (e) {}
+        }
+      }
+    } catch (sbErr) {
+      console.warn('Supabase error during reset:', sbErr);
+    }
+
+    // 3. Clear localStorage (keeping system_users & active operator session)
+    collectionsToWipe.forEach(col => {
+      localStorage.removeItem(col);
+    });
+
+    // Clear tombstones except system_users
+    const keys = Object.keys(localStorage);
+    keys.forEach(key => {
+      if (key.startsWith('tombstone_') && !key.includes('system_users')) {
+        localStorage.removeItem(key);
+      }
+    });
+
+    localStorage.setItem('nextId', '1');
+
+    // Record the activity log for wipe
+    recordGlobalActivityLog('تفريغ قاعدة البيانات', 'تم تفريغ وحذف جميع بيانات وتاريخ التطبيق من قبل المدير');
+  };
+
   const handleResetSystem = () => {
     const keysToKeep = ['customers', 'nextId', 'passagers'];
     const keys = Object.keys(localStorage);
@@ -1757,6 +1857,7 @@ export function useAppState() {
     handleAddExpense,
     handleDeleteExpense,
     handleResetSystem,
+    resetAllDataState,
     handleAddCustomer,
     handleEditCustomer,
     confirmDeleteCustomer,
