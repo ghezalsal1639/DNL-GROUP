@@ -792,11 +792,8 @@ export function useAppState() {
   const resetAllDataState = async () => {
     isResettingRef.current = true;
 
-    // 1. Immediately reset React state in memory to empty
-    setCustomers([]);
-    setNextId(1);
+    // 1. Immediately reset operational React state in memory to empty (preserving customers & passagers)
     setGoods([]);
-    setPassagers([]);
     setPassagerShipments([]);
     setTreasuryTransactions([]);
     setDispatches([]);
@@ -806,9 +803,7 @@ export function useAppState() {
     setActivityLogs([]);
 
     const collectionsToWipe = [
-      'customers',
       'goods',
-      'passagers',
       'passagerShipments',
       'treasuryTransactions',
       'dispatches',
@@ -819,7 +814,7 @@ export function useAppState() {
       'expenses'
     ];
 
-    // 2. Clear collections from Supabase
+    // 2. Clear transactional collections from Supabase
     try {
       const supabase = getSupabaseClient();
       if (supabase) {
@@ -833,16 +828,6 @@ export function useAppState() {
             console.warn(`Error deleting ${col} from Supabase:`, e);
           }
         }
-
-        // Reset system_config nextId
-        try {
-          await supabase.from('dnl_sync_data').upsert({
-            collection: 'system_config',
-            id: 'nextId',
-            data: { value: '1' },
-            updated_at: Date.now()
-          }, { onConflict: 'collection,id' });
-        } catch (e) {}
 
         // Re-upsert active users to preserve system_users in Supabase
         let systemUsersLocal: any[] = [];
@@ -865,30 +850,31 @@ export function useAppState() {
       console.warn('Supabase error during reset:', sbErr);
     }
 
-    // 3. Clear localStorage (keeping system_users & active operator session)
+    // 3. Clear localStorage for wiped collections
     collectionsToWipe.forEach(col => {
       localStorage.removeItem(col);
     });
 
-    // Clear tombstones except system_users
+    // Clear tombstones except protected collections (system_users, customers, passagers, system_config)
     const keys = Object.keys(localStorage);
     keys.forEach(key => {
-      if (key.startsWith('tombstone_') && !key.includes('system_users')) {
-        localStorage.removeItem(key);
+      if (key.startsWith('tombstone_')) {
+        const isProtected = key.includes('system_users') || key.includes('customers') || key.includes('passagers') || key.includes('system_config');
+        if (!isProtected) {
+          localStorage.removeItem(key);
+        }
       }
     });
 
-    localStorage.setItem('nextId', '1');
-
     // Record the activity log for wipe
-    recordGlobalActivityLog('تفريغ قاعدة البيانات', 'تم تفريغ وحذف جميع بيانات وتاريخ التطبيق من قبل المدير');
+    recordGlobalActivityLog('تفريغ قاعدة البيانات', 'تم تفريغ وحذف جميع سجلات العمليات والبضائع مع الحفاظ على الزبائن والمسافرين من قبل المدير');
   };
 
   const handleResetSystem = () => {
-    const keysToKeep = ['customers', 'nextId', 'passagers'];
+    const keysToKeep = ['customers', 'nextId', 'passagers', 'system_users', 'active_operator', 'active_role', 'active_office', 'active_permissions', 'current_user', 'active_user_password', 'company_logo'];
     const keys = Object.keys(localStorage);
     keys.forEach(key => {
-      if (!keysToKeep.includes(key)) {
+      if (!keysToKeep.includes(key) && !key.startsWith('tombstone_customers') && !key.startsWith('tombstone_passagers') && !key.startsWith('tombstone_system_users')) {
         localStorage.removeItem(key);
       }
     });

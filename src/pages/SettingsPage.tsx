@@ -731,16 +731,16 @@ export default function SettingsPage({ onBack, onResetAppEntirely }: SettingsPag
 
   const handleResetAppEntirely = async () => {
     const confirm1 = window.confirm(
-      "⚠️ تنبيه خطير جداً:\n\n" +
-      "هذا الإجراء سيقوم بحذف وتصفير كافة البيانات في التطبيق تماماً (الزبائن، البضائع، المخزن، المسافرين، الفيشات، التحويلات المالية، العمليات المالية، والنشاطات)!\n\n" +
-      "سيتم الإبقاء فقط على حسابك الشخصي (المدير الحالي) لكي تتمكن من مواصلة تسجيل الدخول.\n\n" +
-      "هل أنت متأكد تماماً وتريد تصفير كل شيء والبدء من جديد؟"
+      "⚠️ تنبيه تصفير البيانات:\n\n" +
+      "هذا الإجراء سيقوم بحذف وتصفير كافة بيانات العمليات والبضائع والمخزن والفيشات والتحويلات المالية والنشاطات والمصاريف!\n\n" +
+      "ملاحظة: سيتم الاحتفاظ بقائمة الزبائن وقائمة المسافرين وحسابات المستخدمين دون تغيير.\n\n" +
+      "هل أنت متأكد من تصفير البيانات والسجلات الباقية؟"
     );
     if (!confirm1) return;
 
     const confirm2 = window.confirm(
       "تأكيد أخير:\n\n" +
-      "هل تريد فعلاً مسح كل شيء من قاعدة البيانات السحابية (Supabase) والمحلية بشكل نهائي ولا يمكن استرجاعه؟"
+      "هل تريد فعلاً مسح العمليات والسجلات من قاعدة البيانات مع الاحتفاظ بالزبائن والمسافرين؟"
     );
     if (!confirm2) return;
 
@@ -755,9 +755,7 @@ export default function SettingsPage({ onBack, onResetAppEntirely }: SettingsPag
         // Fallback clean reset if prop is not provided
         const supabase = getSupabaseClient();
         const collectionsToWipe = [
-          'customers',
           'goods',
-          'passagers',
           'passagerShipments',
           'treasuryTransactions',
           'dispatches',
